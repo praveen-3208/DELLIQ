@@ -1,0 +1,45 @@
+# Secrets & local env
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Next.js (future increments)
+node_modules/
+.next/
+out/
+
+# Local DB / artifacts / logs
+*.db
+*.sqlite3
+*.log
+evals/reports/*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Database backups and local credentials
+*.dump
+*.backup
+*.bak
+
+
+# Local pilot data (may contain customer information)
+/pilot-pack/
+
+
+# TypeScript build cache
+*.tsbuildinfo

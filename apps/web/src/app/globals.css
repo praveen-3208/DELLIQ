@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #060b18;
+    color: #f1f5f9;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    border-color: #1d2c4d;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0c1426;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #24365c;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334e80;
+  }
+}
+
+.delliq-grid-bg {
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(59, 130, 246, 0.14), transparent 36%),
+    radial-gradient(circle at 88% 14%, rgba(16, 185, 129, 0.1), transparent 34%),
+    linear-gradient(to right, rgba(29, 44, 77, 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(29, 44, 77, 0.18) 1px, transparent 1px);
+  background-size: auto, auto, 48px 48px, 48px 48px;
+}
+
+.glass-card {
+  background: linear-gradient(180deg, rgba(17, 28, 52, 0.92) 0%, rgba(12, 20, 38, 0.96) 100%);
+  border: 1px solid #1d2c4d;
+}
