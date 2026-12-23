@@ -33,10 +33,17 @@ apps/api/tests
 
 # Sensitive local datasets, backups, logs & generated eval reports
 pilot-pack/
+backups/
 evals/reports/*.json
 **/*.dump
 **/*.backup
 **/*.bak
+**/*.sql
+**/*.sql.gz
+**/*.gpg
+**/*.age
+**/*.enc
+**/*.sha256
 **/*.db
 **/*.sqlite3
 **/*.log

@@ -299,14 +299,24 @@ def test_resolve_uncertain_auth_rbac_transport_and_revocation(
         == 401
     )
 
-    # HTTPS / trusted proxy works in production + ops_lead succeeds
+    # HTTPS / CIDR-pinned trusted proxy works in production + ops_lead succeeds
     settings_prod_proxy = Settings(
         _env_file=None,
         app_env="production",
         trust_proxy_headers=True,
+        trusted_proxy_cidrs="172.30.0.10/32",
         ops_operator_credentials_json=creds,
     )
-    c_https = _make_client(db_session, monkeypatch, settings_prod_proxy)
+    app_https = create_app()
+    monkeypatch.setattr("app.auth.operator_auth.get_settings", lambda: settings_prod_proxy)
+    monkeypatch.setattr("app.routers.ops.get_settings", lambda: settings_prod_proxy)
+    monkeypatch.setattr("app.main.get_settings", lambda: settings_prod_proxy)
+    app_https.dependency_overrides[get_db] = lambda: (yield db_session)
+    c_https = TestClient(
+        app_https,
+        base_url="http://127.0.0.1:8000",
+        client=("172.30.0.10", 54321),
+    )
     r_ok = c_https.post(
         url,
         json={**valid_body, "operator_note": "Spoke with Ananya in ops chat"},
@@ -688,8 +698,21 @@ def test_takeover_blocked_409_during_inflight_or_uncertain_write(
     entry.status = blocking_status
     db_session.commit()
 
-    client = _make_client(db_session, monkeypatch, Settings(_env_file=None, app_env="test"))
-    r = client.post(f"/api/ops/conversations/{convo.id}/takeover", json={"agent_id": "op-1"})
+    tok = "op-1-tok"
+    client = _make_client(
+        db_session,
+        monkeypatch,
+        Settings(
+            _env_file=None,
+            app_env="test",
+            ops_operator_credentials_json=_make_creds_json([("op-1", "ops_agent", tok)]),
+        ),
+    )
+    r = client.post(
+        f"/api/ops/conversations/{convo.id}/takeover",
+        json={},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
     assert r.status_code == 409
     db_session.refresh(convo)
     assert convo.control_mode == "ai"
@@ -698,33 +721,63 @@ def test_takeover_blocked_409_during_inflight_or_uncertain_write(
 def test_closed_resolved_guards_version_conflict_and_paused_resume(
     db_session: Session, crypto_service: PIICryptoService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    client = _make_client(db_session, monkeypatch, Settings(_env_file=None, app_env="test"))
+    tok = "op-1-tok"
+    headers = {"Authorization": f"Bearer {tok}"}
+    client = _make_client(
+        db_session,
+        monkeypatch,
+        Settings(
+            _env_file=None,
+            app_env="test",
+            ops_operator_credentials_json=_make_creds_json([("op-1", "ops_lead", tok)]),
+        ),
+    )
 
     # Closed conversation rejects human reply
     _n_cl, c_cl = _seed(db_session, crypto_service, ndr_id="N_CL", awb="A_CL", state="closed_politely", control_mode="closed")
-    assert client.post(f"/api/ops/conversations/{c_cl.id}/messages", json={"text": "hi"}).status_code == 409
+    assert (
+        client.post(
+            f"/api/ops/conversations/{c_cl.id}/messages",
+            json={"text": "hi"},
+            headers=headers,
+        ).status_code
+        == 409
+    )
 
     # Resolved conversation rejects takeover & release
     _n_rs, c_rs = _seed(db_session, crypto_service, ndr_id="N_RS", awb="A_RS", state="resolved", control_mode="ai")
-    assert client.post(f"/api/ops/conversations/{c_rs.id}/takeover", json={"agent_id": "op-1"}).status_code == 409
-    assert client.post(f"/api/ops/conversations/{c_rs.id}/release", json={"agent_id": "op-1"}).status_code == 409
+    assert (
+        client.post(
+            f"/api/ops/conversations/{c_rs.id}/takeover", json={}, headers=headers
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/ops/conversations/{c_rs.id}/release", json={}, headers=headers
+        ).status_code
+        == 409
+    )
 
     # Safe pre_takeover_state restoration & optimistic concurrency 409
     ndr, convo = _seed(db_session, crypto_service, ndr_id="N_PR", awb="A_PR", state="awaiting_confirmation")
     v0 = convo.version
     r_take = client.post(
         f"/api/ops/conversations/{convo.id}/takeover",
-        json={"agent_id": "op-1", "expected_version": v0},
+        json={"expected_version": v0},
+        headers=headers,
     )
     assert r_take.status_code == 200
     assert r_take.json()["pre_takeover_state"] == "awaiting_confirmation"
+    assert r_take.json()["assigned_agent_id"] == "op-1"
     assert r_take.json()["version"] == v0 + 1
 
     # Stale expected_version -> 409
     assert (
         client.post(
             f"/api/ops/conversations/{convo.id}/release",
-            json={"agent_id": "op-1", "expected_version": v0},
+            json={"expected_version": v0},
+            headers=headers,
         ).status_code
         == 409
     )
@@ -732,7 +785,8 @@ def test_closed_resolved_guards_version_conflict_and_paused_resume(
     # Release restores exact pre_takeover_state without resuming paused_human by default
     r_rel = client.post(
         f"/api/ops/conversations/{convo.id}/release",
-        json={"agent_id": "op-1", "expected_version": v0 + 1},
+        json={"expected_version": v0 + 1},
+        headers=headers,
     )
     assert r_rel.status_code == 200
     assert r_rel.json()["state"] == "awaiting_confirmation"

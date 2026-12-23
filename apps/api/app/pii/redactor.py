@@ -55,6 +55,8 @@ _SENSITIVE_LOG_KEYS = frozenset(
         "operator_token",
         "token_sha256",
         "ops_operator_credentials_json",
+        "eval_api_key",
+        "x-eval-api-key",
     }
 )
 

@@ -20,6 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { useAuth } from "@/components/auth/auth-provider";
 import { ApiError, delliqApi } from "@/lib/api";
 import type {
   ConversationDetailResponse,
@@ -98,6 +99,7 @@ function isAutoEscalatedUnassigned(item: {
 }
 
 function InboxInner() {
+  const { isLeadOrAdmin } = useAuth();
   const searchParams = useSearchParams();
   const initialId = searchParams.get("conversation");
 
@@ -240,7 +242,6 @@ function InboxInner() {
     try {
       await delliqApi.takeoverConversation(
         selectedId,
-        "ops-desk-agent",
         detail.conversation.version
       );
       setActionNotice("Human takeover active. AI responses and automated non-opt-out writes are paused.");
@@ -259,7 +260,7 @@ function InboxInner() {
     setActionNotice(null);
     setIsConflict(false);
     try {
-      const res = await delliqApi.releaseConversation(selectedId, "ops-desk-agent", {
+      const res = await delliqApi.releaseConversation(selectedId, {
         expected_version: detail.conversation.version,
         resume_paused_outbox: false,
       });
@@ -286,7 +287,6 @@ function InboxInner() {
       await delliqApi.sendHumanMessage(
         selectedId,
         textToSend,
-        "ops-desk-agent",
         detail.conversation.version
       );
       setCurrentDraft("");
@@ -305,7 +305,7 @@ function InboxInner() {
     setActionNotice(null);
     setIsConflict(false);
     try {
-      const res = await delliqApi.resumeOutboxEntry(selectedId, outboxId, "ops-desk-agent");
+      const res = await delliqApi.resumeOutboxEntry(selectedId, outboxId);
       setActionNotice(
         res.resumed > 0
           ? "Paused outbox action resumed for dispatch."
@@ -328,7 +328,7 @@ function InboxInner() {
     setActionNotice(null);
     setIsConflict(false);
     try {
-      await delliqApi.cancelOutboxEntry(selectedId, outboxId, "ops-desk-agent");
+      await delliqApi.cancelOutboxEntry(selectedId, outboxId);
       setActionNotice("Outbox action cancelled.");
       await loadDetail(selectedId, { silent: true });
     } catch (err) {
@@ -796,7 +796,7 @@ function InboxInner() {
                             ob.status === "failed_retryable" ||
                             ob.status === "uncertain_dispatch") && (
                             <div className="mt-2 flex flex-wrap gap-2">
-                              {ob.status === "paused_human" && (
+                              {ob.status === "paused_human" && isLeadOrAdmin && (
                                 <Button
                                   size="sm"
                                   variant="success"
@@ -809,7 +809,8 @@ function InboxInner() {
                               )}
                               {(ob.status === "paused_human" ||
                                 ob.status === "pending" ||
-                                ob.status === "failed_retryable") && (
+                                ob.status === "failed_retryable") &&
+                                isLeadOrAdmin && (
                                 <Button
                                   size="sm"
                                   variant="secondary"
@@ -831,18 +832,20 @@ function InboxInner() {
                                     <RefreshCw className="h-3 w-3" />
                                     Reconcile (GET)
                                   </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="danger"
-                                    disabled={sending}
-                                    onClick={() => {
-                                      setResolvingOutbox(ob);
-                                      setModalError(null);
-                                    }}
-                                  >
-                                    <ShieldAlert className="h-3 w-3" />
-                                    Resolve Uncertain
-                                  </Button>
+                                  {isLeadOrAdmin && (
+                                    <Button
+                                      size="sm"
+                                      variant="danger"
+                                      disabled={sending}
+                                      onClick={() => {
+                                        setResolvingOutbox(ob);
+                                        setModalError(null);
+                                      }}
+                                    >
+                                      <ShieldAlert className="h-3 w-3" />
+                                      Resolve Uncertain
+                                    </Button>
+                                  )}
                                 </>
                               )}
                             </div>

@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { AuthProvider, OperatorSessionBadge } from "@/components/auth/auth-provider";
 import { delliqApi } from "@/lib/api";
 
 const NAV_ITEMS = [
@@ -114,6 +115,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <div className="border-t border-border p-4">
+        <OperatorSessionBadge />
         <div className="rounded-lg border border-border bg-navy-900/90 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-xs font-medium text-slate-200">
@@ -133,7 +135,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-navy-950 text-slate-100 delliq-grid-bg">
+    <AuthProvider>
+      <div className="flex min-h-screen bg-navy-950 text-slate-100 delliq-grid-bg">
       {/* Desktop Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-border bg-navy-900/95 backdrop-blur md:block">
         {SidebarContent}
@@ -180,5 +183,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
     </div>
+    </AuthProvider>
   );
 }

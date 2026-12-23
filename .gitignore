@@ -35,6 +35,13 @@ Thumbs.db
 *.dump
 *.backup
 *.bak
+*.sql
+*.sql.gz
+*.gpg
+*.age
+*.enc
+*.sha256
+/backups/
 
 
 # Local pilot data (may contain customer information)

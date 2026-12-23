@@ -1,11 +1,11 @@
-"""Ops Command Center read & human-control API endpoints (hardened in Increment 4.1).
+"""Ops Command Center read & human-control API endpoints (RBAC-hardened in Increment 5C.2).
 
 Security invariants:
 - NEVER exposes raw phone numbers, street addresses, API keys, encryption keys,
   operator bearer tokens, or SHA-256 token digests.
-- `resolve-uncertain` is strictly fail-closed authenticated & RBAC-protected
-  (`ops_lead` / `admin`, HTTPS outside loopback). Existing `/api/ops/*` routes
-  remain outside this auth scope until full platform auth is implemented.
+- EVERY `/api/ops/*` endpoint requires fail-closed Bearer authentication & RBAC
+  (HTTPS outside loopback dev/test). Operator identity is derived STRICTLY from
+  verified backend credentials — caller-supplied `agent_id` is forbidden (HTTP 422).
 - Immutable `audit_events` metadata stores structured fields ONLY — NEVER raw
   `operator_note` free text.
 - Global lock order everywhere: `conversations` first -> `tms_writeback_outbox`
@@ -30,6 +30,9 @@ from app import __version__
 from app.auth.operator_auth import (
     AuthenticatedOperator,
     parse_operator_credentials,
+    require_ops_agent,
+    require_ops_lead,
+    require_ops_reader,
     require_uncertain_resolver,
 )
 from app.config import get_settings
@@ -98,24 +101,27 @@ _ALLOWED_REASON_CODES: dict[str, frozenset[str]] = {
 
 
 class HumanReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(min_length=1, max_length=2000)
-    agent_id: str = Field(default="ops-desk-agent", min_length=1, max_length=120)
     expected_version: int | None = Field(default=None, ge=1)
 
 
 class TakeoverRequest(BaseModel):
-    agent_id: str = Field(default="ops-desk-agent", min_length=1, max_length=120)
+    model_config = ConfigDict(extra="forbid")
+
     expected_version: int | None = Field(default=None, ge=1)
 
 
 class ReleaseRequest(BaseModel):
-    agent_id: str = Field(default="ops-desk-agent", min_length=1, max_length=120)
+    model_config = ConfigDict(extra="forbid")
+
     expected_version: int | None = Field(default=None, ge=1)
     resume_paused_outbox: bool = False
 
 
 class OutboxActionRequest(BaseModel):
-    agent_id: str = Field(default="ops-desk-agent", min_length=1, max_length=120)
+    model_config = ConfigDict(extra="forbid")
 
 
 class ResolveUncertainRequest(BaseModel):
@@ -297,8 +303,22 @@ def _compute_cost_metrics(db: Session) -> dict[str, Any]:
     }
 
 
+@router.get("/me")
+def get_current_operator(
+    operator: AuthenticatedOperator = Depends(require_ops_reader),
+) -> dict[str, str]:
+    """Return authenticated operator identity and role derived from credentials."""
+    return {
+        "operator_id": operator.operator_id,
+        "role": operator.role,
+    }
+
+
 @router.get("/overview")
-def get_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_overview(
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Return real database aggregates for the Rescue Control Tower dashboard."""
     total_ndrs = db.execute(select(func.count(NdrEvent.id))).scalar_one() or 0
     contacted = (
@@ -428,6 +448,7 @@ def get_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @router.get("/shipments")
 def list_shipments(
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
     db: Session = Depends(get_db),
     q: str | None = Query(default=None),
     reason_code: str | None = Query(default=None),
@@ -500,6 +521,7 @@ def list_shipments(
 
 @router.get("/conversations")
 def list_conversations(
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
     db: Session = Depends(get_db),
     q: str | None = Query(default=None),
     filter_by: str = Query(default="all", alias="filter"),
@@ -600,7 +622,9 @@ def list_conversations(
 
 @router.get("/conversations/{conversation_id}")
 def get_conversation_detail(
-    conversation_id: str, db: Session = Depends(get_db)
+    conversation_id: str,
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return full thread, shipment summary (no raw PII), outbox actions, and audit log."""
     convo = _get_conversation_or_404(db, conversation_id)
@@ -744,6 +768,7 @@ def get_conversation_detail(
 def takeover_conversation(
     conversation_id: str,
     body: TakeoverRequest,
+    operator: AuthenticatedOperator = Depends(require_ops_agent),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Atomically switch conversation to human control (blocks if non-opt-out write is in flight)."""
@@ -770,7 +795,7 @@ def takeover_conversation(
         convo.pre_takeover_state = convo.state
     convo.control_mode = "human"
     convo.state = "human_active"
-    convo.assigned_agent_id = body.agent_id
+    convo.assigned_agent_id = operator.operator_id
     convo.takeover_source = "manual"
     bump_version(convo)
 
@@ -778,11 +803,12 @@ def takeover_conversation(
         AuditEvent(
             conversation_id=convo.id,
             actor_type="human_agent",
-            actor_id=body.agent_id,
+            actor_id=operator.operator_id,
             event_type="human_takeover",
             metadata_json={
                 "new_version": convo.version,
                 "pre_takeover_state": convo.pre_takeover_state,
+                "operator_role": operator.role,
             },
         )
     )
@@ -802,6 +828,7 @@ def takeover_conversation(
 def release_conversation(
     conversation_id: str,
     body: ReleaseRequest,
+    operator: AuthenticatedOperator = Depends(require_ops_agent),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return human-controlled conversation to AI safely without destroying workflow state."""
@@ -835,6 +862,12 @@ def release_conversation(
 
     resume_summary = {"resumed": 0, "cancelled": 0}
     if body.resume_paused_outbox:
+        if operator.role not in {"ops_lead", "admin"}:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient role. ops_lead or admin is required to resume paused outbox entries.",
+            )
         settings = get_settings()
         try:
             crypto = PIICryptoService(
@@ -847,7 +880,7 @@ def release_conversation(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
             ) from exc
         res = resume_paused_outbox_rows(
-            db, crypto, conversation=convo, actor_id=body.agent_id
+            db, crypto, conversation=convo, actor_id=operator.operator_id
         )
         resume_summary = {"resumed": res.resumed, "cancelled": res.cancelled}
 
@@ -855,12 +888,13 @@ def release_conversation(
         AuditEvent(
             conversation_id=convo.id,
             actor_type="human_agent",
-            actor_id=body.agent_id,
+            actor_id=operator.operator_id,
             event_type="released_to_ai",
             metadata_json={
                 "new_version": convo.version,
                 "restored_state": restored_state,
                 "resume_paused_outbox": body.resume_paused_outbox,
+                "operator_role": operator.role,
                 **resume_summary,
             },
         )
@@ -880,6 +914,7 @@ def release_conversation(
 def send_human_message(
     conversation_id: str,
     body: HumanReplyRequest,
+    operator: AuthenticatedOperator = Depends(require_ops_agent),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Send an outbound human ops reply (blocks opted-out, closed, and in-flight writes)."""
@@ -918,7 +953,7 @@ def send_human_message(
         convo.pre_takeover_state = convo.state
         convo.control_mode = "human"
         convo.state = "human_active"
-        convo.assigned_agent_id = body.agent_id
+        convo.assigned_agent_id = operator.operator_id
         convo.takeover_source = "reply"
         bump_version(convo)
 
@@ -935,9 +970,9 @@ def send_human_message(
         AuditEvent(
             conversation_id=convo.id,
             actor_type="human_agent",
-            actor_id=body.agent_id,
+            actor_id=operator.operator_id,
             event_type="human_reply_sent",
-            metadata_json={"control_mode": convo.control_mode},
+            metadata_json={"control_mode": convo.control_mode, "operator_role": operator.role},
         )
     )
     db.commit()
@@ -958,10 +993,11 @@ def send_human_message(
 def resume_single_paused_outbox(
     conversation_id: str,
     outbox_id: str,
-    body: OutboxActionRequest,
+    _body: OutboxActionRequest = OutboxActionRequest(),
+    operator: AuthenticatedOperator = Depends(require_ops_lead),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Explicitly resume or cancel-if-superseded a single paused_human outbox entry."""
+    """Explicitly resume or cancel-if-superseded a single paused_human outbox entry (ops_lead/admin)."""
     convo = _lock_conversation_or_error(db, conversation_id)
     oid = _parse_uuid_or_404(outbox_id, "Outbox entry")
     settings = get_settings()
@@ -977,7 +1013,7 @@ def resume_single_paused_outbox(
         ) from exc
 
     summary = resume_paused_outbox_rows(
-        db, crypto, conversation=convo, only_outbox_id=oid, actor_id=body.agent_id
+        db, crypto, conversation=convo, only_outbox_id=oid, actor_id=operator.operator_id
     )
     db.commit()
     return {"outbox_id": outbox_id, "resumed": summary.resumed, "cancelled": summary.cancelled}
@@ -987,10 +1023,11 @@ def resume_single_paused_outbox(
 def cancel_outbox_entry(
     conversation_id: str,
     outbox_id: str,
-    body: OutboxActionRequest,
+    _body: OutboxActionRequest = OutboxActionRequest(),
+    operator: AuthenticatedOperator = Depends(require_ops_lead),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cancel a cancellable outbox entry (never cancels processing/dispatching/succeeded)."""
+    """Cancel a cancellable outbox entry (ops_lead/admin; never cancels processing/dispatching/succeeded)."""
     convo = _lock_conversation_or_error(db, conversation_id)
     oid = _parse_uuid_or_404(outbox_id, "Outbox entry")
 
@@ -1021,9 +1058,13 @@ def cancel_outbox_entry(
         AuditEvent(
             conversation_id=convo.id,
             actor_type="human_agent",
-            actor_id=body.agent_id,
+            actor_id=operator.operator_id,
             event_type="writeback_cancelled_by_operator",
-            metadata_json={"outbox_id": str(row.id), "action_type": row.action_type},
+            metadata_json={
+                "outbox_id": str(row.id),
+                "action_type": row.action_type,
+                "operator_role": operator.role,
+            },
         )
     )
     db.commit()
@@ -1034,6 +1075,7 @@ def cancel_outbox_entry(
 async def reconcile_outbox_entry(
     conversation_id: str,
     outbox_id: str,
+    _operator: AuthenticatedOperator = Depends(require_ops_agent),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Trigger one immediate read-only causal GET /v1/shipments/{awb} reconciliation check."""
@@ -1167,7 +1209,9 @@ def resolve_uncertain_outbox_entry(
 
 
 @router.get("/evaluations/latest")
-def get_latest_evaluation_report() -> dict[str, Any]:
+def get_latest_evaluation_report(
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
+) -> dict[str, Any]:
     """Return the actual generated report from evals/reports/latest.json."""
     if not _DEFAULT_EVAL_REPORT_PATH.exists():
         return {"available": False, "report": None}
@@ -1182,13 +1226,19 @@ def get_latest_evaluation_report() -> dict[str, Any]:
 
 
 @router.get("/cost")
-def get_cost_monitor(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_cost_monitor(
+    _operator: AuthenticatedOperator = Depends(require_ops_reader),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Return real cost_ledger unit economics versus the INR 10 target."""
     return _compute_cost_metrics(db)
 
 
 @router.get("/system")
-def get_system_status(db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_system_status(
+    _operator: AuthenticatedOperator = Depends(require_ops_lead),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Return safe system health, outbox counts, and configuration booleans (no secrets)."""
     settings = get_settings()
     db_ok, db_err = check_database_connection()

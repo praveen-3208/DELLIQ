@@ -12,14 +12,24 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_settings
 
 
-def _engine_kwargs(database_url: str) -> dict:
+def _engine_kwargs(
+    database_url: str,
+    *,
+    connect_timeout_seconds: int = 3,
+    pool_timeout_seconds: float = 10.0,
+    statement_timeout_ms: int = 30000,
+) -> dict:
     if database_url.startswith("sqlite"):
         return {"connect_args": {"check_same_thread": False}, "future": True}
     return {
         "pool_pre_ping": True,
         "pool_size": 5,
         "max_overflow": 10,
-        "connect_args": {"connect_timeout": 3},
+        "pool_timeout": pool_timeout_seconds,
+        "connect_args": {
+            "connect_timeout": connect_timeout_seconds,
+            "options": f"-c statement_timeout={int(statement_timeout_ms)}",
+        },
         "future": True,
     }
 
@@ -28,7 +38,15 @@ def _engine_kwargs(database_url: str) -> dict:
 def get_engine() -> Engine:
     """Create and cache the SQLAlchemy engine lazily."""
     settings = get_settings()
-    return create_engine(settings.database_url, **_engine_kwargs(settings.database_url))
+    return create_engine(
+        settings.database_url,
+        **_engine_kwargs(
+            settings.database_url,
+            connect_timeout_seconds=settings.db_connect_timeout_seconds,
+            pool_timeout_seconds=settings.db_pool_timeout_seconds,
+            statement_timeout_ms=settings.db_statement_timeout_ms,
+        ),
+    )
 
 
 @lru_cache(maxsize=1)

@@ -59,7 +59,7 @@ export default function SystemPage() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Platform Health &amp; Controls</h1>
           <p className="mt-1 text-sm text-slate-400">
-            API URL: <span className="font-mono text-slate-300">{API_BASE_URL}</span> (only boolean configuration flags are returned).
+            API URL: <span className="font-mono text-slate-300">{API_BASE_URL || "same-origin (/api)"}</span> (only boolean configuration flags are returned).
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={() => void load()}>
@@ -119,7 +119,7 @@ export default function SystemPage() {
               <BoolRow label="PII AES-256-GCM Key" ok={data.security.pii_encryption_configured} />
               <BoolRow label="PII HMAC-SHA256 Key" ok={data.security.pii_hmac_configured} />
               <BoolRow
-                label="Operator Auth (resolve-uncertain only)"
+                label="Operator Auth (all /api/ops/* routes)"
                 ok={data.security.operator_auth_configured}
                 okText="Configured"
                 badText="Fail-closed (unset)"

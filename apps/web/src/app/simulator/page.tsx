@@ -44,6 +44,7 @@ const QUICK_PHRASES = [
 export default function SimulatorPage() {
   const [awb, setAwb] = useState("");
   const [tmsApiKey, setTmsApiKey] = useState("");
+  const [evalApiKey, setEvalApiKey] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [bubbles, setBubbles] = useState<ChatBubble[]>([]);
   const [messageInput, setMessageInput] = useState("");
@@ -68,7 +69,11 @@ export default function SimulatorPage() {
     setBubbles([]);
     setDetail(null);
     try {
-      const res = await delliqApi.createEvalConversation(awb.trim(), tmsApiKey.trim());
+      const res = await delliqApi.createEvalConversation(
+        awb.trim(),
+        tmsApiKey.trim(),
+        evalApiKey.trim() || undefined
+      );
       setConversationId(res.conversation_id);
       setBubbles(res.messages.map((m) => ({ role: "agent", text: m.text })));
       await refreshDetail(res.conversation_id);
@@ -87,7 +92,11 @@ export default function SimulatorPage() {
     setBubbles((prev) => [...prev, { role: "customer", text }]);
     if (!textToSend) setMessageInput("");
     try {
-      const res = await delliqApi.sendEvalMessage(conversationId, text);
+      const res = await delliqApi.sendEvalMessage(
+        conversationId,
+        text,
+        evalApiKey.trim() || undefined
+      );
       if (res.messages.length > 0) {
         setSuppressionNotice(null);
         setBubbles((prev) => [
@@ -179,6 +188,19 @@ export default function SimulatorPage() {
                     disabled={loading}
                     autoComplete="off"
                     required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Eval API Key (optional, ephemeral)
+                  </label>
+                  <Input
+                    type="password"
+                    value={evalApiKey}
+                    onChange={(e) => setEvalApiKey(e.target.value)}
+                    placeholder="Only if EVAL_API_KEY is enabled..."
+                    disabled={loading}
+                    autoComplete="off"
                   />
                 </div>
                 <Button type="submit" className="w-full" disabled={loading}>

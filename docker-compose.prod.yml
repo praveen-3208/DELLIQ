@@ -1,0 +1,85 @@
+# DELLIQ – Production Docker Compose Overlay (Increment 5C.4)
+#
+# Usage (ONLY after explicit production approval & DNS setup):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Preserves:
+#   - Local `docker-compose.yml` and `infra/caddy/Caddyfile` unchanged.
+#   - All 4 isolated networks: proxy_edge, proxy_api (proxy 172.30.0.10),
+#     delliq_data (internal: true), delliq_egress.
+#   - Existing PostgreSQL named volume `delliq_pgdata`.
+#   - Opt-in background worker (`profiles: ["worker"]`).
+
+services:
+  db:
+    # No host-published DB port in production
+    ports: !reset []
+
+  migrate:
+    environment:
+      APP_ENV: "production"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-delliq}
+
+  api:
+    stop_grace_period: ${STOP_GRACE_PERIOD:-75s}
+    environment:
+      APP_ENV: "production"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS to https://yourdomain}
+      TRUST_PROXY_HEADERS: "true"
+      TRUSTED_PROXY_CIDRS: "172.30.0.10/32"
+      EVAL_AUTH_REQUIRED: "true"
+      EVAL_API_KEY: ${EVAL_API_KEY:?Set EVAL_API_KEY for production}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?Set PII_ENCRYPTION_KEY for production}
+      PII_HMAC_KEY: ${PII_HMAC_KEY:?Set PII_HMAC_KEY for production}
+      OPS_OPERATOR_CREDENTIALS_JSON: ${OPS_OPERATOR_CREDENTIALS_JSON:?Set OPS_OPERATOR_CREDENTIALS_JSON for production}
+      TMS_WEBHOOK_ENABLED: ${TMS_WEBHOOK_ENABLED:-true}
+      TMS_WEBHOOK_SECRET: ${TMS_WEBHOOK_SECRET:-}
+      TMS_BASE_URL: ${TMS_BASE_URL:-https://d2fx6o52qv8n2b.cloudfront.net}
+      TMS_API_KEY: ${TMS_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_MODEL: ${LLM_MODEL:-mock-deterministic-v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-3}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-10.0}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-delliq}
+
+  proxy:
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your public hostname}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL for ACME certificate notices}
+      PROXY_HTTPS_PORT: "443"
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - delliq_caddy_data:/data
+      - delliq_caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 443"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Remains strictly opt-in under `profiles: ["worker"]`
+  worker:
+    stop_grace_period: ${STOP_GRACE_PERIOD:-75s}
+    environment:
+      APP_ENV: "production"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PII_ENCRYPTION_KEY: ${PII_ENCRYPTION_KEY:?Set PII_ENCRYPTION_KEY for production}
+      PII_HMAC_KEY: ${PII_HMAC_KEY:?Set PII_HMAC_KEY for production}
+      TMS_BASE_URL: ${TMS_BASE_URL:-https://d2fx6o52qv8n2b.cloudfront.net}
+      TMS_API_KEY: ${TMS_API_KEY:-}
+      TMS_MAX_REQUESTS_PER_MINUTE: ${TMS_MAX_REQUESTS_PER_MINUTE:-25}
+      OUTBOX_DISPATCH_DEADLINE_SECONDS: ${OUTBOX_DISPATCH_DEADLINE_SECONDS:-20.0}
+      OUTBOX_LEASE_TTL_SECONDS: ${OUTBOX_LEASE_TTL_SECONDS:-90}
+      DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-3}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-10.0}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-delliq}

@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.operator_auth import require_eval_api_key
 from app.agent.eval_sessions import get_eval_key_store
 from app.agent.orchestrator import ConversationOrchestrator
 from app.config import (
@@ -128,6 +129,7 @@ def _extract_ndr_from_response(
     "/conversations",
     response_model=EvalConversationCreateResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_eval_api_key)],
 )
 async def create_eval_conversation(
     body: EvalConversationCreateRequest,
@@ -205,6 +207,7 @@ async def create_eval_conversation(
     "/conversations/{id}/messages",
     response_model=EvalMessageCreateResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_eval_api_key)],
 )
 async def post_eval_conversation_message(
     id: str,

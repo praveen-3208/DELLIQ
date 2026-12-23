@@ -1,0 +1,111 @@
+# DELLIQ – Production TLS Reverse Proxy (Caddy 2.10.2-alpine)
+# - Uses publicly trusted ACME certificates for {$DOMAIN} (email: {$ACME_EMAIL}).
+# - NO `local_certs`, NO `skip_install_trust`, NO `tls internal`.
+# - Clean HTTP -> HTTPS 308 redirect (no explicit :443).
+# - Emits Strict-Transport-Security on ALL production HTTPS responses (API + web).
+# - Preserves exact routing, 150s upstream timeout (> 134s LLM ceiling),
+#   endpoint-specific body limits, raw webhook bytes/HMAC headers, zero POST
+#   retries, `header_up -Forwarded`, and header-scrubbed JSON access logs.
+{
+	admin off
+	email {$ACME_EMAIL}
+	servers {
+		protocols h1 h2
+	}
+}
+
+:80 {
+	redir https://{host}{uri} 308
+}
+
+{$DOMAIN} {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+			}
+		}
+	}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	# Block interactive API docs at the edge (FastAPI also disables them in prod)
+	@blocked_docs path /docs /docs/* /redoc /redoc/* /openapi.json
+	handle @blocked_docs {
+		respond "Not Found" 404
+	}
+
+	handle /api/webhooks/tms {
+		request_body {
+			max_size 256KB
+		}
+		reverse_proxy api:8000 {
+			header_up -Forwarded
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 150s
+			}
+		}
+	}
+
+	handle /api/eval/* {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy api:8000 {
+			header_up -Forwarded
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 150s
+			}
+		}
+	}
+
+	handle /api/ops/* {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy api:8000 {
+			header_up -Forwarded
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 150s
+			}
+		}
+	}
+
+	handle /api/* {
+		respond "Not Found" 404
+	}
+
+	handle /healthz {
+		reverse_proxy api:8000 {
+			header_up -Forwarded
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 10s
+			}
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy web:3000 {
+			header_up -Forwarded
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30s
+			}
+		}
+	}
+}
