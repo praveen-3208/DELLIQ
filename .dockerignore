@@ -1,0 +1,48 @@
+# Git metadata
+.git
+.gitignore
+
+# Secrets & local environment files (preserve safe *.example templates only)
+.env
+.env.*
+!**/.env.example
+!**/.env.local.example
+apps/api/.env
+apps/api/.env.*
+apps/web/.env
+apps/web/.env.*
+
+# Python virtual environments & caches
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/*.egg-info
+
+# Node / Next.js artifacts
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+
+# Backend tests (not needed in runtime image)
+apps/api/tests
+
+# Sensitive local datasets, backups, logs & generated eval reports
+pilot-pack/
+evals/reports/*.json
+**/*.dump
+**/*.backup
+**/*.bak
+**/*.db
+**/*.sqlite3
+**/*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode
+.idea
