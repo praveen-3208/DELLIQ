@@ -96,7 +96,21 @@ class NdrPoller:
                     else:
                         summary.events_deduped += 1
                 except Exception as exc:
-                    session.rollback()
+                    try:
+                        session.rollback()
+                    except Exception as rb_exc:
+                        summary.errors.append(f"rollback_error:{type(rb_exc).__name__}")
+                        logger.error(
+                            "Failed to rollback NDR poll session; aborting poll cycle",
+                            extra={
+                                "context": {
+                                    "page": page,
+                                    "error_type": type(exc).__name__,
+                                    "rollback_error_type": type(rb_exc).__name__,
+                                }
+                            },
+                        )
+                        raise
                     summary.errors.append(f"ingest_error:{type(exc).__name__}")
                     logger.warning(
                         "Failed to ingest NDR event from poll",

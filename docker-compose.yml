@@ -193,6 +193,9 @@ services:
       APP_ENV: ${APP_ENV:-development}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       LLM_MODEL: ${LLM_MODEL:-mock-deterministic-v1}
+      WORKER_HEARTBEAT_PATH: ${WORKER_HEARTBEAT_PATH:-/tmp/delliq-worker-heartbeat.json}
+      WORKER_HEARTBEAT_INTERVAL_SECONDS: ${WORKER_HEARTBEAT_INTERVAL_SECONDS:-15.0}
+      WORKER_MAX_BACKOFF_SECONDS: ${WORKER_MAX_BACKOFF_SECONDS:-300.0}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env or environment}@db:5432/${POSTGRES_DB:-delliq}
     command: ["python", "-m", "app.worker", "--mode", "all"]
     depends_on:
@@ -203,6 +206,18 @@ services:
     networks:
       - delliq_data
       - delliq_egress
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import datetime, json, os, sys; p=os.getenv('WORKER_HEARTBEAT_PATH','/tmp/delliq-worker-heartbeat.json'); d=json.load(open(p)); age=(datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(d['updated_at'])).total_seconds(); sys.exit(0 if age<60 and d.get('status') in ('starting','running','degraded') else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     logging: *default-logging
 
 networks:

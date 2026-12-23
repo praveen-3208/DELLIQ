@@ -136,6 +136,11 @@ class Settings(BaseSettings):
     outbox_dispatch_deadline_seconds: float = Field(default=20.0, gt=0, le=60.0)
     outbox_lease_ttl_seconds: int = Field(default=90, ge=30, le=600)
 
+    # --- Phase 6.1 Background Worker Resilience ---
+    worker_heartbeat_path: str = Field(default="/tmp/delliq-worker-heartbeat.json")
+    worker_max_backoff_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
+    worker_heartbeat_interval_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
+
     # --- Operator Auth (protects all /api/ops/* endpoints in Increment 5C.2) ---
     # Exact JSON array schema:
     # [{"operator_id": "operator-001", "role": "ops_lead", "token_sha256": "<64 lowercase hex>"}]

@@ -878,6 +878,7 @@ class OutboxWorker:
         limit: int = 10,
         conversation_id: uuid.UUID | None = None,
         outbox_id: uuid.UUID | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> OutboxBatchSummary:
         """Process due outbox items using strict lock order, leases, and deadlines."""
         summary = OutboxBatchSummary()
@@ -907,6 +908,9 @@ class OutboxWorker:
         candidates = session.execute(discovery).all()
 
         for cand_outbox_id, cand_convo_id in candidates:
+            # Stop claiming NEW candidates during graceful shutdown (never interrupts active dispatch)
+            if stop_event is not None and stop_event.is_set():
+                break
             now = datetime.now(timezone.utc)
             lease_token = uuid.uuid4().hex
 
@@ -1169,7 +1173,12 @@ class OutboxWorker:
         return {"status": "uncertain_dispatch", "reconciled": False, "evidence": reason}
 
     async def reconcile_uncertain(
-        self, session: Session, *, limit: int = 10, now: datetime | None = None
+        self,
+        session: Session,
+        *,
+        limit: int = 10,
+        now: datetime | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> int:
         """Sweep due uncertain_dispatch rows using unlocked discovery + ordered locking."""
         current = now or datetime.now(timezone.utc)
@@ -1188,6 +1197,8 @@ class OutboxWorker:
 
         reconciled = 0
         for outbox_id, convo_id in candidates:
+            if stop_event is not None and stop_event.is_set():
+                break
             res = await self.reconcile_uncertain_row(
                 session, outbox_id=outbox_id, conversation_id=convo_id, now=current
             )
