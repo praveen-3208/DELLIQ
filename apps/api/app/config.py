@@ -8,6 +8,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +16,42 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Resolve repo root .env (DELLIQ/.env) regardless of current working directory
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_ENV_FILE = _REPO_ROOT / ".env"
+
+
+_LOOPBACK_LLM_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# Single source of truth for bounded synchronous LLM attempt/retry limits
+MAX_LLM_TIMEOUT_SECONDS: float = 30.0
+MAX_LLM_RETRIES: int = 3
+MAX_LLM_BACKOFF_SECONDS: float = 4.0
+ORCHESTRATOR_LLM_MARGIN_SECONDS: float = 2.0
+# Exact mathematical worst case: 30s * (3 + 1) + 3 * 4s + 2s = 134.0s
+MAX_ORCHESTRATOR_LLM_TIMEOUT_SECONDS: float = (
+    MAX_LLM_TIMEOUT_SECONDS * (MAX_LLM_RETRIES + 1)
+    + MAX_LLM_RETRIES * MAX_LLM_BACKOFF_SECONDS
+    + ORCHESTRATOR_LLM_MARGIN_SECONDS
+)
+
+
+def validate_llm_base_url(raw_url: str, *, allow_loopback_http: bool) -> str:
+    """Validate LLM_BASE_URL: HTTPS required outside loopback dev/test."""
+    cleaned = str(raw_url or "").strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+
+    if scheme not in {"https", "http"} or not host:
+        raise ValueError("LLM_BASE_URL must be a valid https:// or loopback http:// URL.")
+    if parsed.username or parsed.password:
+        raise ValueError("LLM_BASE_URL must not contain embedded credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("LLM_BASE_URL must not contain query parameters or fragments.")
+    if scheme == "http":
+        if not (allow_loopback_http and host in _LOOPBACK_LLM_HOSTS):
+            raise ValueError(
+                "LLM_BASE_URL must use https:// outside loopback development/test environments."
+            )
+    return cleaned
 
 
 class Settings(BaseSettings):
@@ -57,13 +94,20 @@ class Settings(BaseSettings):
     # --- LLM Provider ---
     llm_provider: str = Field(
         default="mock",
-        description="Active LLM provider ('mock' initially; real adapters added later).",
+        description="Active LLM provider ('mock' default; 'openai' supported via Responses API).",
     )
     llm_model: str = "mock-deterministic-v1"
     llm_api_key: str = ""
-    llm_input_cost_per_1k_inr: float = 0.0
-    llm_output_cost_per_1k_inr: float = 0.0
-    message_outbound_cost_inr: float = 0.0
+    llm_base_url: str = Field(
+        default="https://api.openai.com/v1",
+        description="Base URL for OpenAI-compatible Responses API.",
+    )
+    llm_timeout_seconds: float = Field(default=10.0, gt=0, le=MAX_LLM_TIMEOUT_SECONDS)
+    llm_max_retries: int = Field(default=1, ge=0, le=MAX_LLM_RETRIES)
+    llm_max_output_tokens: int = Field(default=250, ge=32, le=1000)
+    llm_input_cost_per_1k_inr: float = Field(default=0.0, ge=0.0)
+    llm_output_cost_per_1k_inr: float = Field(default=0.0, ge=0.0)
+    message_outbound_cost_inr: float = Field(default=0.0, ge=0.0)
 
     # --- TMS Sandbox (wired in Increment 2+) ---
     tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
@@ -97,6 +141,38 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_log_level(cls, value: str) -> str:
         return str(value).strip().upper()
+
+    @field_validator("llm_base_url", mode="before")
+    @classmethod
+    def _validate_llm_base_url(cls, value: str) -> str:
+        cleaned = str(value).strip().rstrip("/")
+        parsed = urlparse(cleaned)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if scheme not in {"https", "http"} or not host:
+            raise ValueError("LLM_BASE_URL must be a valid https:// or http:// URL.")
+        if parsed.username or parsed.password:
+            raise ValueError("LLM_BASE_URL must not contain embedded credentials.")
+        if parsed.query or parsed.fragment:
+            raise ValueError("LLM_BASE_URL must not contain query parameters or fragments.")
+        return cleaned
+
+    def validate_llm_config(self) -> None:
+        """Fail fast if LLM_PROVIDER=openai is enabled without required key/model/HTTPS."""
+        if self.llm_provider == "openai":
+            if not self.llm_api_key.strip():
+                raise ValueError(
+                    "Missing required environment variable LLM_API_KEY for LLM_PROVIDER=openai."
+                )
+            model = self.llm_model.strip()
+            if not model or model == "mock-deterministic-v1":
+                raise ValueError(
+                    "Set LLM_MODEL to a supported OpenAI model when LLM_PROVIDER=openai."
+                )
+            validate_llm_base_url(
+                self.llm_base_url,
+                allow_loopback_http=self.app_env in {"development", "test"},
+            )
 
     @property
     def cors_origin_list(self) -> list[str]:

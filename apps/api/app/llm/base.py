@@ -62,6 +62,8 @@ class LLMResponse(BaseModel):
     draft_reply: str
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+    input_cost_inr: Decimal = Decimal("0")
+    output_cost_inr: Decimal = Decimal("0")
     estimated_cost_inr: Decimal = Decimal("0")
 
 

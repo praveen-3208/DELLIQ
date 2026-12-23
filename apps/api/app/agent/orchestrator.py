@@ -14,11 +14,13 @@ Critical safety invariants:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -39,7 +41,7 @@ from app.db.models import (
     NdrEvent,
     OptOutRegistry,
 )
-from app.llm.base import LLMProvider, LLMRequest
+from app.llm.base import LLMProvider, LLMProviderError, LLMRequest
 from app.pii.crypto import PIICryptoService
 from app.pii.redactor import redact_for_llm
 from app.policy.address_parser import looks_like_address_message, parse_address_components
@@ -84,6 +86,80 @@ class TurnResult:
     cost_inr: Decimal = Decimal("0")
 
 
+_MAX_LLM_DRAFT_CHARS = 600
+_QUANT_UNIT = Decimal("0.000001")
+_QUANT_TOTAL = Decimal("0.0001")
+
+# Conservative check against unverified LLM claims that a TMS write succeeded
+# (EN passive+active, Hinglish, Hindi Devanagari, Tamil). Avoids flagging future
+# intent or legitimate questions.
+_UNVERIFIED_COMPLETION_PATTERNS = (
+    # English passive & active voice
+    re.compile(
+        r"(?i)\b(?:"
+        r"(?:re-?delivery|re-?attempt|delivery|pickup)\s+(?:has\s+been|is|was)\s+"
+        r"(?:scheduled|confirmed|booked|updated|arranged|rescheduled)|"
+        r"address\s+(?:has\s+been|is|was)\s+(?:updated|changed|saved|confirmed)|"
+        r"(?:order|shipment|parcel)\s+(?:has\s+been|is|was)\s+"
+        r"(?:cancelled|canceled|returned|switched)|"
+        r"(?:payment\s+mode|cod)\s+(?:has\s+been|is|was)\s+"
+        r"(?:switched|changed|updated|converted)|"
+        r"payment\s+link\s+(?:has\s+been|is|was)\s+sent|"
+        r"rto\s+(?:has\s+been|is|was)\s+"
+        r"(?:submitted|initiated|processed|confirmed|cancelled|canceled)"
+        r")\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:i|we)(?:'ve|\s+have)?\s+"
+        r"(?:scheduled|confirmed|booked|updated|changed|saved|rescheduled|"
+        r"cancelled|canceled|submitted|initiated|processed|converted|switched|sent)\s+"
+        r"(?:your\s+|the\s+)?"
+        r"(?:re-?delivery|re-?attempt|delivery|address|payment\s+mode|"
+        r"payment\s+link|order|shipment|parcel|rto)\b"
+    ),
+    # Hinglish completed-action claims
+    re.compile(
+        r"(?i)\b(?:re-?delivery|re-?attempt|delivery|address|pata|order|rto|"
+        r"payment(?:\s+mode|\s+link)?|cod)\b[^.?!\n]{0,40}\b"
+        r"(?:confirm|schedule|update|change|cancel|return|submit|convert|"
+        r"switch|book|send|bhej|initiate)\s+"
+        r"(?:ho\s+gay[aei]|kar\s+diy[aei]|ho\s+chuk[aei]|diya\s+hai|gaya\s+hai|gai\s+hai)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:maine|humne)\b[^.?!\n]{0,40}\b"
+        r"(?:re-?delivery|re-?attempt|delivery|address|pata|order|rto|"
+        r"payment(?:\s+mode|\s+link)?|cod)\b[^.?!\n]{0,40}\b"
+        r"(?:kar\s+diy[aei]|bhej\s+diy[aei]|confirm|schedule|update|cancel|submit)\b"
+    ),
+    # Hindi (Devanagari) completed-action claims (stops before '?' to allow questions)
+    re.compile(
+        r"(?:डिलीवरी|पता|ऑर्डर|आरटीओ|RTO|पेमेंट|भुगतान)"
+        r"[^\n।?!]{0,40}"
+        r"(?:शेड्यूल|कन्फर्म|पुष्टि|अपडेट|बदल|रद्द|सबमिट|दर्ज|भेज|परिवर्तित)"
+        r"\s*(?:हो\s*गया|हो\s*गई|हो\s*गये|कर\s*दिया|कर\s*दी|हो\s*चुका|हो\s*चुकी|दिया\s*गया|दी\s*गई)"
+    ),
+    # Tamil completed-action claims
+    re.compile(
+        r"(?:டெலிவரி|முகவரி|ஆர்டர்|RTO|ஆர்டிஓ|கட்டணம்|கட்டண\s*முறை)"
+        r"[^\n?!.]{0,40}"
+        r"(?:உறுதிப்படுத்தப்பட்டது|உறுதி\s*செய்யப்பட்டது|புதுப்பிக்கப்பட்டது|"
+        r"மாற்றப்பட்டது|ரத்து\s*செய்யப்பட்டது|சமர்ப்பிக்கப்பட்டது|"
+        r"திட்டமிடப்பட்டது|அனுப்பப்பட்டது|முடிக்கப்பட்டது|துவங்கப்பட்டது)"
+    ),
+)
+
+
+def _claims_unverified_tms_completion(text: str) -> bool:
+    sample = text or ""
+    return any(pattern.search(sample) for pattern in _UNVERIFIED_COMPLETION_PATTERNS)
+
+
+def _unit_cost(total_cost: Decimal, units: int) -> Decimal:
+    if units <= 0 or total_cost <= Decimal("0"):
+        return Decimal("0")
+    return (total_cost / Decimal(units)).quantize(_QUANT_UNIT, rounding=ROUND_HALF_UP)
+
+
 def _primary_item_name(ndr_event: NdrEvent) -> str:
     if isinstance(ndr_event.items, list) and ndr_event.items:
         first = ndr_event.items[0]
@@ -103,12 +179,14 @@ class ConversationOrchestrator:
         pincode_validator: PincodeValidator | None = None,
         clock: Any | None = None,
         outbound_message_cost_inr: Decimal = Decimal("0"),
+        llm_timeout_seconds: float = 25.0,
     ) -> None:
         self._llm = llm_provider
         self._crypto = crypto
         self._pincode_validator = pincode_validator
         self._clock = clock or now_ist
         self._outbound_msg_cost_inr = outbound_message_cost_inr
+        self._llm_timeout_seconds = llm_timeout_seconds
 
     def _current_ist(self) -> datetime:
         dt = self._clock()
@@ -121,6 +199,17 @@ class ConversationOrchestrator:
         if violates_no_promise(text):
             return templates.no_promise_reply(lang)
         return text
+
+    def _sanitize_llm_draft(self, text: str, lang: SupportedLanguage) -> str:
+        """Stricter guard applied ONLY to advisory LLM-generated drafts."""
+        cleaned = (text or "").strip()
+        if not cleaned or len(cleaned) > _MAX_LLM_DRAFT_CHARS:
+            return templates.redirect_reply(lang)
+        if violates_no_promise(cleaned):
+            return templates.no_promise_reply(lang)
+        if _claims_unverified_tms_completion(cleaned):
+            return templates.redirect_reply(lang)
+        return cleaned
 
     def _record_outbound(
         self,
@@ -639,29 +728,41 @@ class ConversationOrchestrator:
         ]
 
         # Release DB lock before awaiting external LLM call
+        redacted_remark = redact_for_llm(ndr_event.courier_remark or "").redacted_text
+        llm_request = LLMRequest(
+            reason_code=ndr_event.reason_code,
+            courier_remark=redacted_remark,
+            brand=ndr_event.brand,
+            item_name=_primary_item_name(ndr_event),
+            cod_amount=ndr_event.cod_amount,
+            attempt_no=ndr_event.attempt_no,
+            conversation_state=conversation.state,
+            preferred_language=lang,
+            redacted_message=redacted_result.redacted_text,
+            redacted_history=redacted_history,
+        )
         session.commit()
 
-        llm_resp = await self._llm.analyze_turn(
-            LLMRequest(
-                reason_code=ndr_event.reason_code,
-                courier_remark=ndr_event.courier_remark,
-                brand=ndr_event.brand,
-                item_name=_primary_item_name(ndr_event),
-                cod_amount=ndr_event.cod_amount,
-                attempt_no=ndr_event.attempt_no,
-                conversation_state=conversation.state,
-                preferred_language=lang,
-                redacted_message=redacted_result.redacted_text,
-                redacted_history=redacted_history,
+        llm_resp = None
+        fallback_reason: str | None = None
+        try:
+            llm_resp = await asyncio.wait_for(
+                self._llm.analyze_turn(llm_request),
+                timeout=self._llm_timeout_seconds,
             )
-        )
+        except asyncio.TimeoutError:
+            fallback_reason = "timeout"
+        except LLMProviderError:
+            fallback_reason = "provider_error"
+        except Exception:
+            fallback_reason = "unexpected_provider_error"
 
-        # Re-lock and revalidate ownership IMMEDIATELY after async LLM await!
+        # Re-lock and revalidate ownership IMMEDIATELY after async await (success OR failure)!
         conversation = self._revalidate_ai_ownership(
             session,
             conversation_id,
             expected_version=captured_version,
-            phase="post_llm",
+            phase="post_llm" if llm_resp is not None else "post_llm_error",
         )
         if conversation is None:
             return TurnResult(
@@ -672,31 +773,62 @@ class ConversationOrchestrator:
             )
         bump_version(conversation)
 
-        # Record LLM cost (strictly 0 for mock provider)
-        llm_cost = llm_resp.estimated_cost_inr
+        if llm_resp is None:
+            # Safe localized fallback — NEVER invent dates/slots or claim TMS writes,
+            # NEVER fabricate cost ledger usage entries for failed requests.
+            reply = templates.redirect_reply(lang)
+            msg_cost = self._record_outbound(session, conversation, reply, lang=lang)
+            self._record_audit(
+                session,
+                conversation,
+                "llm_provider_fallback",
+                {"provider": self._llm.name, "reason": fallback_reason},
+            )
+            session.commit()
+            return TurnResult(
+                messages=[reply],
+                action_taken="clarify_fallback",
+                detected_language=lang,
+                cost_inr=msg_cost,
+            )
+
+        # Record separate input & output LLM cost entries (strictly 0 for mock provider)
+        in_cost = llm_resp.input_cost_inr.quantize(_QUANT_TOTAL, rounding=ROUND_HALF_UP)
+        out_cost = llm_resp.output_cost_inr.quantize(_QUANT_TOTAL, rounding=ROUND_HALF_UP)
+        if (
+            in_cost == Decimal("0")
+            and out_cost == Decimal("0")
+            and llm_resp.estimated_cost_inr > Decimal("0")
+        ):
+            out_cost = llm_resp.estimated_cost_inr.quantize(
+                _QUANT_TOTAL, rounding=ROUND_HALF_UP
+            )
+        total_llm_cost = (in_cost + out_cost).quantize(_QUANT_TOTAL, rounding=ROUND_HALF_UP)
+        model_label = str(llm_resp.model)[:64]
+
         session.add(
             CostLedgerEntry(
                 conversation_id=conversation.id,
                 category="llm_input",
-                model_or_channel=llm_resp.model,
+                model_or_channel=model_label,
                 units=llm_resp.input_tokens,
-                unit_cost_inr=Decimal("0"),
-                total_cost_inr=Decimal("0"),
+                unit_cost_inr=_unit_cost(in_cost, llm_resp.input_tokens),
+                total_cost_inr=in_cost,
             )
         )
         session.add(
             CostLedgerEntry(
                 conversation_id=conversation.id,
                 category="llm_output",
-                model_or_channel=llm_resp.model,
+                model_or_channel=model_label,
                 units=llm_resp.output_tokens,
-                unit_cost_inr=Decimal("0"),
-                total_cost_inr=llm_cost,
+                unit_cost_inr=_unit_cost(out_cost, llm_resp.output_tokens),
+                total_cost_inr=out_cost,
             )
         )
 
-        # LLM is NEVER allowed to authorize a TMS write — only returns a safe reply
-        reply = self._safe_reply(llm_resp.draft_reply, lang)
+        # LLM is NEVER allowed to authorize a TMS write — only returns a sanitized draft reply
+        reply = self._sanitize_llm_draft(llm_resp.draft_reply, lang)
         msg_cost = self._record_outbound(session, conversation, reply, lang=lang)
         self._record_audit(
             session,
@@ -709,7 +841,7 @@ class ConversationOrchestrator:
             messages=[reply],
             action_taken="clarify",
             detected_language=lang,
-            cost_inr=llm_cost + msg_cost,
+            cost_inr=total_llm_cost + msg_cost,
         )
 
     def _handle_reattempt_turn(

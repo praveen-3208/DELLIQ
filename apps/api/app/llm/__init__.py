@@ -9,6 +9,7 @@ from app.llm.base import (
 )
 from app.llm.factory import get_llm_provider
 from app.llm.mock import MockLLMProvider
+from app.llm.openai_provider import OpenAILLMProvider
 
 __all__ = [
     "LLMProvider",
@@ -16,6 +17,7 @@ __all__ = [
     "LLMRequest",
     "LLMResponse",
     "MockLLMProvider",
+    "OpenAILLMProvider",
     "SupportedLanguage",
     "get_llm_provider",
 ]

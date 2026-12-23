@@ -20,6 +20,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
     settings.validate_production_secrets()
+    settings.validate_llm_config()
     validate_operator_credentials_startup(settings)
     yield
 

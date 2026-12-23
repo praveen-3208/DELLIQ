@@ -22,10 +22,17 @@ from sqlalchemy.orm import Session
 
 from app.agent.eval_sessions import get_eval_key_store
 from app.agent.orchestrator import ConversationOrchestrator
-from app.config import get_settings
+from app.config import (
+    MAX_ORCHESTRATOR_LLM_TIMEOUT_SECONDS,
+    ORCHESTRATOR_LLM_MARGIN_SECONDS,
+    Settings,
+    get_settings,
+)
 from app.db.models import Conversation, NdrEvent
 from app.db.session import get_db
+from app.llm.base import LLMProviderError
 from app.llm.factory import get_llm_provider
+from app.llm.openai_provider import MAX_OPENAI_BACKOFF_SECONDS
 from app.pii.crypto import PIICryptoError, PIICryptoService
 from app.tms.client import TMSClient, TMSClientError, TMSError
 from app.tms.ingestion import ingest_ndr_event
@@ -73,6 +80,25 @@ def _build_crypto() -> PIICryptoService:
         ) from exc
 
 
+def _build_llm():
+    try:
+        return get_llm_provider()
+    except LLMProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
+def _orchestrator_llm_timeout(settings: Settings | None = None) -> float:
+    """Compute bounded outer timeout accommodating ALL permitted retries + backoff."""
+    cfg = settings or get_settings()
+    attempts = cfg.llm_max_retries + 1
+    backoff_budget = cfg.llm_max_retries * MAX_OPENAI_BACKOFF_SECONDS
+    computed = cfg.llm_timeout_seconds * attempts + backoff_budget + ORCHESTRATOR_LLM_MARGIN_SECONDS
+    return min(MAX_ORCHESTRATOR_LLM_TIMEOUT_SECONDS, max(15.0, computed))
+
+
 def _build_tms_client(api_key: str) -> TMSClient:
     settings = get_settings()
     return TMSClient(
@@ -111,7 +137,7 @@ async def create_eval_conversation(
     awb = body.awb.strip()
     api_key = body.tms_api_key.strip()
     crypto = _build_crypto()
-    llm = get_llm_provider()
+    llm = _build_llm()
 
     async with _build_tms_client(api_key) as tms_client:
         try:
@@ -158,7 +184,11 @@ async def create_eval_conversation(
     if not conversation.is_opted_out and conversation.control_mode != "closed":
         get_eval_key_store().put(str(conversation.id), api_key, crypto)
 
-    orchestrator = ConversationOrchestrator(llm_provider=llm, crypto=crypto)
+    orchestrator = ConversationOrchestrator(
+        llm_provider=llm,
+        crypto=crypto,
+        llm_timeout_seconds=_orchestrator_llm_timeout(),
+    )
     turn = orchestrator.start_conversation(db, ndr_event, conversation)
 
     logger.info(
@@ -205,7 +235,7 @@ async def post_eval_conversation_message(
         )
 
     crypto = _build_crypto()
-    llm = get_llm_provider()
+    llm = _build_llm()
     settings = get_settings()
     tms_key = get_eval_key_store().get(str(conversation.id), crypto) or settings.tms_api_key
 
@@ -215,6 +245,7 @@ async def post_eval_conversation_message(
                 llm_provider=llm,
                 crypto=crypto,
                 pincode_validator=PincodeValidator(tms_client),
+                llm_timeout_seconds=_orchestrator_llm_timeout(),
             )
             turn = await orchestrator.handle_inbound_message(
                 db, ndr_event, conversation, body.text
@@ -233,7 +264,11 @@ async def post_eval_conversation_message(
                     outbox_id=uuid.UUID(turn.enqueued_outbox_id),
                 )
     else:
-        orchestrator = ConversationOrchestrator(llm_provider=llm, crypto=crypto)
+        orchestrator = ConversationOrchestrator(
+            llm_provider=llm,
+            crypto=crypto,
+            llm_timeout_seconds=_orchestrator_llm_timeout(),
+        )
         turn = await orchestrator.handle_inbound_message(
             db, ndr_event, conversation, body.text
         )

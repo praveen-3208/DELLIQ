@@ -7,7 +7,13 @@ from decimal import Decimal
 import pytest
 
 from app.config import Settings
-from app.llm import LLMProviderError, LLMRequest, MockLLMProvider, get_llm_provider
+from app.llm import (
+    LLMProviderError,
+    LLMRequest,
+    MockLLMProvider,
+    OpenAILLMProvider,
+    get_llm_provider,
+)
 
 
 def test_factory_returns_mock_provider_by_default() -> None:
@@ -16,10 +22,28 @@ def test_factory_returns_mock_provider_by_default() -> None:
     assert provider.name == "mock"
 
 
-def test_factory_rejects_unimplemented_real_providers_cleanly() -> None:
-    for name in ("gemini", "openai"):
-        with pytest.raises(LLMProviderError, match="later increment"):
-            get_llm_provider(Settings(_env_file=None, llm_provider=name))
+def test_factory_instantiates_openai_when_configured_and_fails_closed_without_key() -> None:
+    with pytest.raises(LLMProviderError, match="LLM_API_KEY"):
+        get_llm_provider(
+            Settings(_env_file=None, llm_provider="openai", llm_model="gpt-configured")
+        )
+
+    provider = get_llm_provider(
+        Settings(
+            _env_file=None,
+            llm_provider="openai",
+            llm_model="gpt-configured",
+            llm_api_key="sk-test-fake",
+        )
+    )
+    assert isinstance(provider, OpenAILLMProvider)
+    assert provider.name == "openai"
+    assert provider.model == "gpt-configured"
+
+
+def test_factory_rejects_unimplemented_gemini_provider_cleanly() -> None:
+    with pytest.raises(LLMProviderError, match="later increment"):
+        get_llm_provider(Settings(_env_file=None, llm_provider="gemini"))
 
 
 def test_factory_rejects_unknown_provider() -> None:
