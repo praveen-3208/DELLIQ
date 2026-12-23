@@ -130,7 +130,8 @@ function InboxInner() {
   const [modalError, setModalError] = useState<string | null>(null);
   const [submittingResolve, setSubmittingResolve] = useState(false);
 
-  const pollSeqRef = useRef(0);
+  const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const currentDraft = selectedId ? draftsByConvo[selectedId] ?? "" : "";
 
   const setCurrentDraft = (value: string) => {
@@ -151,7 +152,7 @@ function InboxInner() {
 
   const loadList = useCallback(
     async (opts?: { silent?: boolean }) => {
-      const seq = ++pollSeqRef.current;
+      const seq = ++listSeqRef.current;
       if (!opts?.silent) {
         setLoadingList(true);
         setError(null);
@@ -162,7 +163,7 @@ function InboxInner() {
           filter,
           language: language || undefined,
         });
-        if (opts?.silent && seq !== pollSeqRef.current) return;
+        if (opts?.silent && seq !== listSeqRef.current) return;
         setItems(res.items);
         if (!selectedId && res.items.length > 0 && !opts?.silent) {
           setSelectedId(res.items[0].id);
@@ -179,7 +180,7 @@ function InboxInner() {
   );
 
   const loadDetail = useCallback(async (id: string, opts?: { silent?: boolean }) => {
-    const seq = ++pollSeqRef.current;
+    const seq = ++detailSeqRef.current;
     if (!opts?.silent) {
       setLoadingDetail(true);
       setActionError(null);
@@ -187,7 +188,7 @@ function InboxInner() {
     }
     try {
       const res = await delliqApi.getConversationDetail(id);
-      if (opts?.silent && seq !== pollSeqRef.current) return;
+      if (opts?.silent && seq !== detailSeqRef.current) return;
       setDetail(res);
     } catch (err) {
       if (!opts?.silent) {

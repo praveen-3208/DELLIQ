@@ -84,6 +84,12 @@ async def receive_tms_webhook(
 ) -> dict[str, Any]:
     """Receive, authenticate, and idempotently ingest `ndr.created` webhook events."""
     settings = get_settings()
+    if not settings.tms_webhook_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Webhook endpoint is disabled.",
+        )
+
     raw_body = await request.body()
 
     _verify_webhook_auth(

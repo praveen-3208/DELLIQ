@@ -47,7 +47,7 @@ router = APIRouter(prefix="/api/eval", tags=["evaluation-hooks"])
 
 class EvalConversationCreateRequest(BaseModel):
     awb: str = Field(min_length=1, max_length=64)
-    tms_api_key: str = Field(min_length=1)
+    tms_api_key: str = Field(min_length=1, max_length=512)
 
 
 class EvalMessageItem(BaseModel):
@@ -60,7 +60,7 @@ class EvalConversationCreateResponse(BaseModel):
 
 
 class EvalMessageCreateRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=4000)
 
 
 class EvalMessageCreateResponse(BaseModel):

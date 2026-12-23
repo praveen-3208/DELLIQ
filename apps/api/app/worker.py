@@ -466,7 +466,20 @@ async def run_worker(
 
             # Isolated gathering: loop failures are caught inside each loop so a
             # failure in one loop never cancels an in-flight sibling dispatch.
-            await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for task, result in zip(tasks, results):
+                if isinstance(result, BaseException) and not isinstance(
+                    result, asyncio.CancelledError
+                ):
+                    logger.error(
+                        "Unexpected worker task termination",
+                        extra={
+                            "context": {
+                                "task": task.get_name(),
+                                "error_type": type(result).__name__,
+                            }
+                        },
+                    )
     finally:
         state.status = "stopped"
         state.in_flight_outbox = 0

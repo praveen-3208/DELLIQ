@@ -267,3 +267,55 @@ def test_webhook_hmac_preserves_exact_raw_bytes(monkeypatch: pytest.MonkeyPatch)
         },
     )
     assert bad.status_code == 401
+
+
+def test_disabled_webhook_returns_404_even_with_secret_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "stale-webhook-secret"
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        tms_webhook_enabled=False,
+        tms_webhook_secret=secret,
+    )
+    client = _make_client(monkeypatch, settings)
+    raw_body = b'{"event":"order.other","data":{}}'
+    sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    resp = client.post(
+        "/api/webhooks/tms",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-TMS-Signature": f"sha256={sig}",
+        },
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Webhook endpoint is disabled."
+
+
+def test_eval_hook_max_length_bounds_reject_oversized_inputs_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(_env_file=None, app_env="test")
+    client = _make_client(monkeypatch, settings)
+
+    r_key = client.post(
+        "/api/eval/conversations",
+        json={"awb": "AWB_TEST_1", "tms_api_key": "k" * 513},
+    )
+    assert r_key.status_code == 422
+
+    r_text = client.post(
+        f"/api/eval/conversations/{uuid.uuid4()}/messages",
+        json={"text": "x" * 4001},
+    )
+    assert r_text.status_code == 422
+
+    # Valid-length request passes validation and reaches handler (404 = missing convo)
+    r_valid = client.post(
+        f"/api/eval/conversations/{uuid.uuid4()}/messages",
+        json={"text": "Deliver tomorrow evening"},
+    )
+    assert r_valid.status_code == 404

@@ -77,8 +77,18 @@ async function request<T>(
     }
     let detail = `Request failed (${response.status})`;
     try {
-      const payload = (await response.json()) as { detail?: string };
-      if (payload?.detail) detail = payload.detail;
+      const payload = (await response.json()) as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof payload?.detail === "string") {
+        detail = payload.detail;
+      } else if (Array.isArray(payload?.detail) && payload.detail.length > 0) {
+        // Extract validation msg text only (never echo item.input which may contain PII)
+        const messages = payload.detail
+          .map((item) => item?.msg)
+          .filter((msg): msg is string => Boolean(msg));
+        if (messages.length > 0) detail = messages.join("; ");
+      }
     } catch {
       // ignore non-json errors
     }

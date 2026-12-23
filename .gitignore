@@ -18,6 +18,8 @@ venv/
 node_modules/
 .next/
 out/
+apps/web/test-results/
+apps/web/playwright-report/
 
 # Local DB / artifacts / logs
 *.db
