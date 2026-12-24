@@ -1,3 +1,4 @@
+
 """FastAPI application entry point for DELLIQ – Intelligent Delivery Rescue."""
 
 from __future__ import annotations
@@ -15,9 +16,11 @@ from app.auth.operator_auth import (
 )
 from app.config import get_settings
 from app.logging_config import configure_logging
-from app.routers import eval_hooks, health, ops, webhooks
+from app.routers import eval_hooks, evaluator, health, ops, webhooks
 
-_DOCS_PATHS: frozenset[str] = frozenset({"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
+_DOCS_PATHS: frozenset[str] = frozenset(
+    {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+)
 
 
 @asynccontextmanager
@@ -34,6 +37,7 @@ def create_app() -> FastAPI:
     """Create and configure the FastAPI application instance."""
     settings = get_settings()
     expose_docs = settings.app_env in {"development", "test"}
+
     app = FastAPI(
         title=settings.app_name,
         version=__version__,
@@ -56,7 +60,9 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def security_headers_middleware(request: Request, call_next) -> Response:
+    async def security_headers_middleware(
+        request: Request, call_next
+    ) -> Response:
         response: Response = await call_next(request)
         active_settings = get_settings()
         path = request.url.path
@@ -65,24 +71,40 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
         )
-        if not (active_settings.app_env in {"development", "test"} and path in _DOCS_PATHS):
-            response.headers.setdefault(
-                "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
-            )
-        if path.startswith("/api/ops") or path.startswith("/api/eval"):
-            response.headers["Cache-Control"] = "no-store"
-        if active_settings.app_env in {"staging", "production"} and is_trusted_proxy_https(
-            request, active_settings
+
+        if not (
+            active_settings.app_env in {"development", "test"}
+            and path in _DOCS_PATHS
         ):
             response.headers.setdefault(
-                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
             )
+
+        if (
+            path.startswith("/api/ops")
+            or path.startswith("/api/eval")
+            or path.startswith("/api/evaluator")
+        ):
+            response.headers["Cache-Control"] = "no-store"
+
+        if (
+            active_settings.app_env in {"staging", "production"}
+            and is_trusted_proxy_https(request, active_settings)
+        ):
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
+
         return response
 
     app.include_router(health.router)
     app.include_router(eval_hooks.router)
+    app.include_router(evaluator.router)
     app.include_router(webhooks.router)
     app.include_router(ops.router)
 
@@ -94,8 +116,10 @@ def create_app() -> FastAPI:
             "status": "running",
             "health": "/healthz",
         }
+
         if expose_docs:
             payload["docs"] = "/docs"
+
         return payload
 
     return app

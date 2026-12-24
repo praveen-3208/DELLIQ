@@ -52,3 +52,8 @@ Thumbs.db
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# Local secrets and temporary backups
+.env.before-dotenv-fix
+operator-token.txt
+*.backup-public-routes

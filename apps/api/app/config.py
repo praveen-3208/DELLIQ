@@ -152,6 +152,8 @@ class Settings(BaseSettings):
     # --- Optional Evaluation Hook Auth (REQUIRED in staging/production) ---
     eval_api_key: str = Field(default="")
     eval_auth_required: bool = Field(default=False)
+    # --- Separate read-only Evaluator Login ---
+    evaluator_token_sha256: str = Field(default="")
 
     # --- Optional Production Reverse-Proxy Metadata (enforced on proxy in prod Compose) ---
     domain: str = Field(default="")
