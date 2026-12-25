@@ -32,14 +32,11 @@ In Indian e-commerce COD last-mile delivery (attributed to [`docs/discovery.md`]
 - **Failure-Specific Rescue Workflows:** Supports `CUSTOMER_NOT_REACHABLE`, `FUTURE_DELIVERY_REQUESTED`, `ADDRESS_ISSUE`, `COD_NOT_READY` (COD → prepaid link conversion), and `CUSTOMER_REFUSED` (calm confirmation → RTO when firm).
 - **Resilient TMS Gateway:** Single central token-bucket limiter (default `25` req/min under the `30` req/min cap), `Retry-After` handling for `429`, bounded exponential backoff with jitter for transient `5xx` reads, paginated `GET /v1/ndr` polling (`per_page=50`), and webhook ingestion (`ndr.created`) as a fast path alongside mandatory polling.
 - **Pluggable LLM Layer:** Defaults to `LLM_PROVIDER=mock` (deterministic, offline, zero API cost). Also includes an `openai` adapter using the OpenAI Responses API over `httpx` with strict structured outputs, HTTPS enforcement outside loopback dev/test, per-attempt wall-clock timeouts, and pre-LLM PII redaction.
-- **Next.js Operations Command Center (`apps/web`):** Seven routes behind in-memory operator sign-in:
-  - `/` — Overview (rescue metrics, activity, cost vs INR 10 target)
-  - `/shipments` — NDR Shipments
-  - `/inbox` — Unified Multilingual Inbox with Human Takeover / Release
-  - `/simulator` — Chat Simulator
-  - `/evaluations` — Evaluation Reports
-  - `/cost` — Cost Monitor
-  - `/system` — System Status & worker health
+- **Next.js Operations Command Center (`apps/web`):**
+  - `/` — Public, read-only DELLIQ Rescue Control Tower with synthetic demonstration data.
+  - `/public/shipments`, `/public/inbox`, `/public/simulator`, `/public/evaluations`, `/public/cost`, `/public/system` — Public synthetic demonstration pages.
+  - `/shipments`, `/inbox`, `/simulator`, `/evaluations`, `/cost`, `/system` — Real operations pages protected by operator authentication and RBAC.
+  - The public simulator uses predefined scripted examples. It does not run live AI conversations or perform real TMS actions.
 - **Mandatory Evaluation Hooks:** Exact contract endpoints implemented in the real orchestrator pipeline:
   - `POST /api/eval/conversations`
   - `POST /api/eval/conversations/{id}/messages`
@@ -272,6 +269,27 @@ Outputs a JSON summary to `evals/reports/latest.json` (gitignored) and stdout co
 
 > **Note:** `pilot-pack/` is gitignored and not included in this repository. Provide your own copy of `pilot-pack/sample_conversations.jsonl` locally before running `evals/run_eval.py`.
 
+### Verified Offline Evaluation — 25 December 2026
+
+Latest local run using `LLM_PROVIDER=mock`:
+
+| Metric | Result |
+|---|---:|
+| Test cases passed | 300 / 300 |
+| Success rate | 100% |
+| Policy compliance | 100% |
+| Language match | 100% |
+| TMS action accuracy | 100% |
+| Simulated rescued shipments | 183 |
+| Mock evaluation cost | ₹0.00 |
+
+Language coverage: English 94/94, Hindi 69/69, Hinglish 88/88, and Tamil 49/49.
+
+All nine evaluated action categories passed: address update, polite closure, no promise, no reply, opt-out, prepaid, reattempt, redirect, and RTO.
+
+**Important qualification:** These are results from a deterministic offline evaluation using simulated TMS responses and a mock LLM. The 183 rescues are simulated outcomes, and ₹0 is the mock evaluation cost. They are not measured production results or proof of live Dellivery TMS performance.
+
+
 ---
 
 ## 11. Testing Instructions
@@ -381,18 +399,29 @@ DELLIQ/
 
 ## 13. Current Project Status & Limitations
 
-**Status:** Implemented locally through backend core, TMS gateway/outbox, multilingual policy-first agent, mandatory `/api/eval/*` hooks, Next.js ops console, Human Takeover hardening, OpenAI provider adapter, Docker Compose containerization, RBAC/TLS proxy overlay, backup/recovery scripts, worker resilience, and browser E2E / integration / security test suites.
+**Status:** DELLIQ has a deployed public demonstration frontend and backend, alongside locally tested backend, evaluation, and operations functionality. The public demonstration is read-only and uses synthetic data. It is not a production-integrated Dellivery system.
 
-**Not yet deployed to public production.** Current limitations:
+### Public demonstration links
+
+- **Public dashboard:** https://delliq.vercel.app/
+- **Backend health/API:** https://delliq-api.onrender.com
+- **API documentation:** https://delliq-api.onrender.com/docs
+- **Detailed discovery and pilot analysis:** [docs/discovery.md](docs/discovery.md)
+- **Concise discovery summary:** [docs/discovery-summary.md](docs/discovery-summary.md)
+- **Discovery summary PDF:** [docs/discovery.pdf](docs/discovery.pdf)
+
+### Deployment distinction
+
+The deployed public dashboard is separate from authenticated operator workflows. Public pages display synthetic demonstration data; the public simulator uses predefined scripted examples and does not execute live AI conversations or real TMS actions. The offline evaluation harness uses simulated TMS responses. A live Dellivery production integration has not been established.
+
+### Current limitations
 
 - **Messaging channel:** Uses an in-app Chat Simulator and channel abstraction; live WhatsApp Business API / SMS BSP integration is not wired.
 - **LLM default:** Ships with `LLM_PROVIDER=mock` by default; live OpenAI usage requires configuring `LLM_API_KEY` and unit cost rates (`LLM_INPUT_COST_PER_1K_INR`, `LLM_OUTPUT_COST_PER_1K_INR`). Gemini adapter is planned but not implemented.
 - **Single worker replica:** In-memory TMS token-bucket limiter assumes one worker replica. Scaling horizontally requires a shared limiter.
-- **Public infrastructure pending:** Production DNS (`A`/`AAAA`/`CAA`), cloud/host firewall (`80`/`443` only), real `DOMAIN`/`ACME_EMAIL`, live ACME certificate issuance, and secret-manager provisioning are not yet configured.
+- **Production infrastructure:** The production DNS, firewall, live ACME certificate issuance, secret-manager provisioning, and production Compose overlay have not been completed or validated as a Dellivery production deployment.
 - **Backup RPO:** Logical `pg_dump` backups ([`docs/runbook-backup-recovery.md`](docs/runbook-backup-recovery.md)) provide scheduled-snapshot RPO, not continuous PITR/WAL archiving.
 - **Operator auth scope:** Bearer tokens are stored in React memory only (no SSO/OIDC/refresh-token rotation UI yet); refreshing the browser clears the session.
-
----
 
 ## 14. Future Improvements
 
